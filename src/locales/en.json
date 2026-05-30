@@ -1,0 +1,24 @@
+{
+    "title": "Settings VoxL",
+    "apiKeyLabel": "Groq API Key",
+    "apiKeyPlaceholder": "gsk_...",
+    "uiLangLabel": "Interface Language",
+    "dictLangLabel": "Speech Recognition Language",
+    "hintTitle": "Global trigger:",
+    "hintDesc": "Configure this shortcut in system keyboard parameters to start/stop recording.",
+    "btnExit": "Quit",
+    "traySettings": "Settings",
+    "trayQuit": "Quit",
+    "btnSave": "Save",
+    "btnSavingStatus": "...",
+    "statusSaved": "Saved!",
+    "statusError": "Save Error",
+    "selectArrow": "▼",
+    "lang_uk": "Українська",
+    "lang_en": "English",
+    "dictation_languages": {
+        "auto": "Auto",
+        "uk": "Ukrainian",
+        "en": "English"
+    }
+}

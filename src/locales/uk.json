@@ -1,0 +1,24 @@
+{
+    "title": "Налаштування VoxL",
+    "apiKeyLabel": "Groq API Key",
+    "apiKeyPlaceholder": "gsk_...",
+    "uiLangLabel": "Мова інтерфейсу",
+    "dictLangLabel": "Мова розпізнавання голосу",
+    "hintTitle": "Глобальний тригер:",
+    "hintDesc": "Налаштуйте цей шорткат у системних параметрах клавіатури для старту/зупинки запису.",
+    "btnExit": "Вийти",
+    "traySettings": "Налаштування",
+    "trayQuit": "Вийти",
+    "btnSave": "Зберегти",
+    "btnSavingStatus": "...",
+    "statusSaved": "Збережено!",
+    "statusError": "Помилка збереження",
+    "selectArrow": "▼",
+    "lang_uk": "Українська",
+    "lang_en": "English",
+    "dictation_languages": {
+        "auto": "Автоматично",
+        "uk": "Українська",
+        "en": "Англійська"
+    }
+}
