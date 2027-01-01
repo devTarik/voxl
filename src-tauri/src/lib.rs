@@ -1,92 +1,319 @@
-use std::process::{Command, Child, Stdio};
-use std::sync::Mutex;
-use std::path::{Path, PathBuf};
-use std::fs;
-use std::io::Write;
-use tauri::{Manager, AppHandle, WebviewWindow};
-use tauri::tray::{TrayIconBuilder};
-use tauri::menu::{Menu, MenuItem};
-use serde::{Serialize, Deserialize};
-use reqwest::Client;
-use reqwest::multipart;
+mod audio;
+mod config;
+mod input;
+mod ipc;
+mod models;
+mod notify;
+mod shortcut;
+mod tinyasr_adapter;
+mod transcribe;
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
-pub struct AppConfig {
-    pub api_key: String,
-    pub language: String,
-    pub ui_language: String,
+use std::fs;
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+#[cfg(target_os = "linux")]
+use gdk::{EventType, ModifierType};
+#[cfg(target_os = "linux")]
+use glib::Propagation;
+#[cfg(target_os = "linux")]
+use gtk::prelude::WidgetExt;
+use serde::Serialize;
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::TrayIconBuilder;
+use tauri::{AppHandle, Manager, WebviewWindow};
+use tokio::sync::mpsc::{self, UnboundedSender};
+#[cfg(target_os = "linux")]
+use webkit2gtk::WebViewExt;
+
+use crate::audio::AudioRecorder;
+use crate::config::{AppConfig, ENGINE_GROQ};
+use crate::input::InputService;
+use crate::models::ModelPackInfo;
+use crate::shortcut::ShortcutStatus;
+use crate::transcribe::TranscriptionService;
+
+pub use crate::ipc::{
+    CMD_CANCEL, CMD_START, CMD_STATUS, CMD_STOP, CMD_TOGGLE, send_cli_command,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RecorderPhase {
+    Idle,
+    Recording,
+    Stopping,
 }
 
-impl Default for AppConfig {
-    fn default() -> Self {
-        Self {
-            api_key: "".into(),
-            language: "auto".into(),
-            ui_language: "uk".into(),
+impl RecorderPhase {
+    fn as_str(self) -> &'static str {
+        match self {
+            RecorderPhase::Idle => "idle",
+            RecorderPhase::Recording => "recording",
+            RecorderPhase::Stopping => "stopping",
         }
     }
 }
 
-impl AppConfig {
-    pub fn get_tray_texts(&self) -> (String, String) {
-        let json_str = match self.ui_language.as_str() {
-            "en" => include_str!("../../src/locales/en.json"),
-            _ => include_str!("../../src/locales/uk.json"),
-        };
-        let parsed: serde_json::Value = serde_json::from_str(json_str).unwrap_or_default();
-        let show = parsed["traySettings"].as_str().unwrap_or("Settings").to_string();
-        let quit = parsed["trayQuit"].as_str().unwrap_or("Quit").to_string();
-        (show, quit)
-    }
+struct TranscribeJob {
+    config: AppConfig,
+    samples: Vec<f32>,
 }
 
 struct AppState {
-    process: Mutex<Option<Child>>,
-    ydotool_process: Mutex<Option<Child>>,
-    is_recording: Mutex<bool>,
+    phase: Mutex<RecorderPhase>,
     config: Mutex<AppConfig>,
+    recorder: Arc<AudioRecorder>,
+    transcriber: Arc<TranscriptionService>,
+    job_tx: UnboundedSender<TranscribeJob>,
 }
 
-fn get_config_path(app: &AppHandle) -> PathBuf {
-    let mut path = app.path().app_config_dir().expect("Failed to resolve application configuration directory");
-    let _ = fs::create_dir_all(&path);
-    path.push("config.json");
-    path
-}
-
-#[tauri::command]
-fn load_config(app: AppHandle) -> AppConfig {
-    let path = get_config_path(&app);
-    if let Ok(data) = fs::read_to_string(path) {
-        serde_json::from_str(&data).unwrap_or_default()
-    } else {
-        AppConfig::default()
+fn set_tray_icon(app: &AppHandle, recording: bool) {
+    if let Some(tray) = app.tray_by_id("main") {
+        let bytes: &[u8] = if recording {
+            include_bytes!("../icons/tray-rec.png")
+        } else {
+            include_bytes!("../icons/tray-idle.png")
+        };
+        if let Ok(image) = tauri::image::Image::from_bytes(bytes) {
+            let _ = tray.set_icon(Some(image));
+        }
     }
 }
 
-#[tauri::command]
-fn save_config(app: AppHandle, config: AppConfig, state: tauri::State<'_, AppState>) {
-    let path = get_config_path(&app);
-    if let Ok(json) = serde_json::to_string_pretty(&config) {
-        let _ = fs::write(path, json);
-
-        {
-            let mut current_config = state.config.lock().unwrap();
-            *current_config = config.clone();
-        }
-
-        if let Some(tray) = app.tray_by_id("main") {
-            let (show_text, quit_text) = config.get_tray_texts();
-
-            if let Ok(quit_i) = MenuItem::with_id(&app, "quit", quit_text, true, None::<&str>) {
-                if let Ok(show_i) = MenuItem::with_id(&app, "show", show_text, true, None::<&str>) {
-                    if let Ok(menu) = Menu::with_items(&app, &[&show_i, &quit_i]) {
-                        let _ = tray.set_menu(Some(menu));
-                    }
+fn refresh_tray_menu(app: &AppHandle, cfg: &AppConfig) {
+    if let Some(tray) = app.tray_by_id("main") {
+        let (show_text, quit_text) = cfg.get_tray_texts();
+        if let Ok(quit_i) = MenuItem::with_id(app, "quit", quit_text, true, None::<&str>) {
+            if let Ok(show_i) = MenuItem::with_id(app, "show", show_text, true, None::<&str>) {
+                if let Ok(menu) = Menu::with_items(app, &[&show_i, &quit_i]) {
+                    let _ = tray.set_menu(Some(menu));
                 }
             }
         }
     }
+}
+
+async fn start_recording(app: &AppHandle, state: &AppState) -> String {
+    {
+        let mut phase = state.phase.lock().unwrap();
+        if *phase != RecorderPhase::Idle {
+            return format!("busy:{}", phase.as_str());
+        }
+        *phase = RecorderPhase::Recording;
+    }
+
+    match state.recorder.start() {
+        Ok(()) => {
+            set_tray_icon(app, true);
+            "recording".into()
+        }
+        Err(err) => {
+            *state.phase.lock().unwrap() = RecorderPhase::Idle;
+            set_tray_icon(app, false);
+            notify::notify_error("VoxL — Microphone Error", &err);
+            format!("error:{err}")
+        }
+    }
+}
+
+async fn stop_and_transcribe(app: AppHandle, state: &AppState) -> String {
+    let config = {
+        let mut phase = state.phase.lock().unwrap();
+        if *phase != RecorderPhase::Recording {
+            return format!("ignored:{}", phase.as_str());
+        }
+        *phase = RecorderPhase::Stopping;
+        state.config.lock().unwrap().clone()
+    };
+
+    set_tray_icon(&app, false);
+
+    let recorder = Arc::clone(&state.recorder);
+    let job_tx = state.job_tx.clone();
+    let tail_delay_ms = config.tail_delay_ms;
+
+    // Release the microphone back to `Idle` right after `recorder.stop()` completes,
+    // while transcription + paste run sequentially in the FIFO background worker.
+    let app_for_task = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let samples_res =
+            tokio::task::spawn_blocking(move || recorder.stop(tail_delay_ms)).await;
+
+        // Mic is now completely free — user can immediately start the next dictation.
+        *app_for_task.state::<AppState>().phase.lock().unwrap() = RecorderPhase::Idle;
+
+        let samples = match samples_res {
+            Ok(Ok(s)) => s,
+            Ok(Err(err)) => {
+                notify::notify_error("VoxL — Audio Error", &err);
+                return;
+            }
+            Err(err) => {
+                notify::notify_error("VoxL — Audio Error", &format!("Capture task failed: {err}"));
+                return;
+            }
+        };
+
+        if let Err(err) = job_tx.send(TranscribeJob { config, samples }) {
+            notify::notify_error(
+                "VoxL — Transcription Error",
+                &format!("Transcription queue closed: {err}"),
+            );
+        }
+    });
+
+    "stopping".into()
+}
+
+async fn cancel_recording(app: &AppHandle, state: &AppState) -> String {
+    let was_recording = {
+        let mut phase = state.phase.lock().unwrap();
+        if *phase == RecorderPhase::Recording {
+            *phase = RecorderPhase::Idle;
+            true
+        } else {
+            false
+        }
+    };
+
+    if was_recording {
+        state.recorder.cancel();
+        set_tray_icon(app, false);
+        "cancelled".into()
+    } else {
+        "ignored".into()
+    }
+}
+
+async fn handle_ipc_command(app: AppHandle, cmd: String) -> String {
+    let state = app.state::<AppState>();
+    match cmd.as_str() {
+        CMD_TOGGLE => {
+            let phase = *state.phase.lock().unwrap();
+            match phase {
+                RecorderPhase::Idle => start_recording(&app, &state).await,
+                RecorderPhase::Recording => stop_and_transcribe(app.clone(), &state).await,
+                RecorderPhase::Stopping => "busy:stopping".into(),
+            }
+        }
+        CMD_START => start_recording(&app, &state).await,
+        CMD_STOP => stop_and_transcribe(app.clone(), &state).await,
+        CMD_CANCEL => cancel_recording(&app, &state).await,
+        CMD_STATUS => state.phase.lock().unwrap().as_str().into(),
+        other => format!("error:unknown_command:{other}"),
+    }
+}
+
+#[tauri::command]
+fn load_config(app: AppHandle) -> AppConfig {
+    config::load(&app)
+}
+
+#[tauri::command]
+fn save_config(
+    app: AppHandle,
+    config: AppConfig,
+    state: tauri::State<'_, AppState>,
+) -> Result<(), String> {
+    config::save(&app, &config)?;
+
+    if config.engine == ENGINE_GROQ {
+        state.transcriber.unload_local();
+    }
+
+    *state.config.lock().unwrap() = config.clone();
+    refresh_tray_menu(&app, &config);
+    Ok(())
+}
+
+#[tauri::command]
+fn get_autostart() -> bool {
+    config::is_autostart_enabled()
+}
+
+#[tauri::command]
+fn set_autostart(enabled: bool) -> Result<(), String> {
+    config::set_autostart(enabled)
+}
+
+#[tauri::command]
+fn get_shortcut_status() -> ShortcutStatus {
+    shortcut::get_status()
+}
+
+#[tauri::command]
+fn set_shortcut(binding: String) -> Result<ShortcutStatus, String> {
+    shortcut::set_shortcut(&binding)
+}
+
+#[tauri::command]
+fn remove_shortcut() -> Result<ShortcutStatus, String> {
+    shortcut::remove_shortcut()
+}
+
+#[tauri::command]
+fn get_status(state: tauri::State<'_, AppState>) -> String {
+    state.phase.lock().unwrap().as_str().to_string()
+}
+
+#[derive(Serialize)]
+struct AppInfo {
+    version: String,
+    tinyasr_version: u32,
+    socket_path: String,
+    uinput_ready: bool,
+}
+
+#[tauri::command]
+fn get_app_info() -> AppInfo {
+    let uinput_ready = fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/uinput")
+        .is_ok();
+    AppInfo {
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        tinyasr_version: tinyasr_adapter::supported_version(),
+        socket_path: ipc::socket_path().to_string_lossy().to_string(),
+        uinput_ready,
+    }
+}
+
+#[tauri::command]
+fn get_tinyasr_version() -> u32 {
+    tinyasr_adapter::supported_version()
+}
+
+#[tauri::command]
+async fn list_model_packs(
+    app: AppHandle,
+    force_refresh: bool,
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<ModelPackInfo>, String> {
+    models::list_packs(&app, state.transcriber.http_client(), force_refresh).await
+}
+
+#[tauri::command]
+async fn download_model_pack(
+    app: AppHandle,
+    pack_id: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<ModelPackInfo, String> {
+    models::download_pack(&app, state.transcriber.http_client(), &pack_id).await
+}
+
+#[tauri::command]
+fn delete_model_pack(
+    app: AppHandle,
+    pack_id: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<(), String> {
+    state.transcriber.unload_local();
+    models::delete_pack(&app, &pack_id)
+}
+
+#[tauri::command]
+fn copy_text(text: String) -> Result<(), String> {
+    InputService::new().copy_to_clipboard(&text)
 }
 
 #[tauri::command]
@@ -99,90 +326,101 @@ fn close_window(window: WebviewWindow) {
     let _ = window.hide();
 }
 
-async fn handle_trigger(app: AppHandle, state: tauri::State<'_, AppState>) {
-    let was_recording: bool;
-    {
-        let mut is_rec_guard = state.is_recording.lock().unwrap();
-        was_recording = *is_rec_guard;
-        *is_rec_guard = !was_recording;
-    }
-
-    let tray = app.tray_by_id("main").expect("System tray icon instance not found");
-
-    if !was_recording {
-        let _ = tray.set_icon(Some(tauri::image::Image::from_bytes(include_bytes!("../icons/tray-rec.png")).unwrap()));
-
-        let child = Command::new("rec")
-            .args(["-q", "-c", "1", "-r", "16000", "/tmp/voice_input.wav"])
-            .spawn()
-            .expect("Failed to spawn audio recording process (rec)");
-        *state.process.lock().unwrap() = Some(child);
-    } else {
-        let _ = tray.set_icon(Some(tauri::image::Image::from_bytes(include_bytes!("../icons/tray-idle.png")).unwrap()));
-
-        if let Some(mut child) = state.process.lock().unwrap().take() {
-            let _ = child.kill();
-        }
-
-        let config = state.config.lock().unwrap().clone();
-        if config.api_key.is_empty() { 
-            println!("API key is missing in application configuration!");
-            return; 
-        }
-
-        let client = Client::new();
-        if let Ok(file_content) = fs::read("/tmp/voice_input.wav") {
-            let mut form = multipart::Form::new()
-                .text("model", "whisper-large-v3")
-                .part("file", multipart::Part::bytes(file_content).file_name("audio.wav"));
-
-            if config.language != "auto" {
-                form = form.text("language", config.language);
+#[cfg(target_os = "linux")]
+fn disable_webview_zoom(window: &WebviewWindow) {
+    let _ = window.with_webview(|platform_webview| {
+        let wv = platform_webview.inner();
+        wv.set_zoom_level(1.0);
+        wv.connect_zoom_level_notify(|view| {
+            if (view.zoom_level() - 1.0).abs() > f64::EPSILON {
+                view.set_zoom_level(1.0);
             }
-
-            if let Ok(resp) = client.post("https://api.groq.com/openai/v1/audio/transcriptions")
-                .header("Authorization", format!("Bearer {}", config.api_key))
-                .multipart(form).send().await {
-                if let Ok(json) = resp.json::<serde_json::Value>().await {
-                    let text = json["text"].as_str().unwrap_or("").trim().to_string();
-                    if !text.is_empty() {
-                        let _ = Command::new("wl-copy").stdin(Stdio::piped()).spawn().and_then(|mut c| {
-                            c.stdin.as_mut().unwrap().write_all(text.as_bytes()).ok();
-                            c.wait()
-                        });
-                        tokio::time::sleep(std::time::Duration::from_millis(600)).await;
-                        let _ = Command::new("ydotool").args(["key", "29:1", "47:1", "47:0", "29:0"]).spawn();
-                    }
-                }
+        });
+        wv.connect_event(|_, event| {
+            if event.event_type() == EventType::TouchpadPinch {
+                return Propagation::Stop;
             }
-        }
-    }
+            if event.event_type() == EventType::Scroll
+                && event
+                    .state()
+                    .is_some_and(|s| s.contains(ModifierType::CONTROL_MASK))
+            {
+                return Propagation::Stop;
+            }
+            Propagation::Proceed
+        });
+    });
 }
+
+#[cfg(not(target_os = "linux"))]
+fn disable_webview_zoom(_window: &WebviewWindow) {}
 
 pub fn run() {
     tauri::Builder::default()
         .setup(|app| {
             let handle = app.handle().clone();
-
-            let socket_path = "/run/user/1000/.ydotool_socket";
-            let _ = fs::remove_file(socket_path);
-
-            let ydotoold_child = Command::new("ydotoold")
-                .args(["--socket-path", socket_path])
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .ok();
-
-            let initial_config = load_config(handle.clone());
-
+            if let Some(main_window) = app.get_webview_window("main") {
+                disable_webview_zoom(&main_window);
+            }
+            let initial_config = config::load(&handle);
             let (show_text, quit_text) = initial_config.get_tray_texts();
 
+            let transcriber = Arc::new(TranscriptionService::new());
+            let input = Arc::new(InputService::new());
+            let (job_tx, mut job_rx) = mpsc::unbounded_channel::<TranscribeJob>();
+
+            let worker_app = handle.clone();
+            let worker_transcriber = Arc::clone(&transcriber);
+            let worker_input = Arc::clone(&input);
+            tauri::async_runtime::spawn(async move {
+                while let Some(job) = job_rx.recv().await {
+                    let tx_start = Instant::now();
+                    match worker_transcriber
+                        .transcribe(&worker_app, &job.config, job.samples)
+                        .await
+                    {
+                        Ok(text) if !text.is_empty() => {
+                            let tx_ms = tx_start.elapsed().as_millis();
+                            let paste_start = Instant::now();
+                            let paste_shortcut = job.config.paste_shortcut.clone();
+                            let input_for_task = Arc::clone(&worker_input);
+                            let paste_res = tokio::task::spawn_blocking(move || {
+                                input_for_task.paste_text(&text, &paste_shortcut)
+                            })
+                            .await;
+                            let paste_ms = paste_start.elapsed().as_millis();
+                            eprintln!(
+                                "[VoxL] engine={} transcribed={}ms pasted={}ms",
+                                job.config.engine, tx_ms, paste_ms
+                            );
+
+                            match paste_res {
+                                Ok(Ok(())) => {}
+                                Ok(Err(err)) => {
+                                    notify::notify_warning("VoxL — Paste Error", &err);
+                                }
+                                Err(err) => {
+                                    notify::notify_warning(
+                                        "VoxL — Paste Error",
+                                        &format!("Input task failed: {err}"),
+                                    );
+                                }
+                            }
+                        }
+                        Ok(_) => {}
+                        Err(err) => {
+                            notify::notify_error("VoxL — Transcription Error", &err);
+                        }
+                    }
+                }
+            });
+
             app.manage(AppState {
-                process: Mutex::new(None),
-                ydotool_process: Mutex::new(ydotoold_child),
-                is_recording: Mutex::new(false),
+                phase: Mutex::new(RecorderPhase::Idle),
                 config: Mutex::new(initial_config),
+                recorder: Arc::new(AudioRecorder::new()),
+                transcriber,
+                job_tx,
             });
 
             let quit_i = MenuItem::with_id(app, "quit", quit_text, true, None::<&str>)?;
@@ -190,41 +428,55 @@ pub fn run() {
             let menu = Menu::with_items(app, &[&show_i, &quit_i])?;
 
             let _tray = TrayIconBuilder::with_id("main")
-                .icon(tauri::image::Image::from_bytes(include_bytes!("../icons/tray-idle.png")).unwrap())
+                .icon(tauri::image::Image::from_bytes(include_bytes!(
+                    "../icons/tray-idle.png"
+                ))?)
                 .menu(&menu)
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "quit" => {
                         let state = app.state::<AppState>();
-                        if let Some(mut child) = state.ydotool_process.lock().unwrap().take() {
-                            let _ = child.kill();
-                        }
+                        state.recorder.cancel();
+                        state.transcriber.unload_local();
+                        ipc::cleanup_socket();
                         app.exit(0);
-                    },
+                    }
                     "show" => {
                         if let Some(window) = app.get_webview_window("main") {
                             let _ = window.show();
                             let _ = window.set_focus();
                         }
-                    },
+                    }
                     _ => (),
                 })
                 .build(app)?;
 
-            tauri::async_runtime::spawn(async move {
-                let trigger = Path::new("/tmp/voice_trigger");
-                loop {
-                    if trigger.exists() {
-                        let _ = fs::remove_file(trigger);
-                        let state = handle.state::<AppState>();
-                        handle_trigger(handle.clone(), state).await;
-                    }
-                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-                }
-            });
+            let ipc_handle = handle.clone();
+            if let Err(err) = ipc::start_server(move |cmd| {
+                handle_ipc_command(ipc_handle.clone(), cmd)
+            }) {
+                notify::notify_error("VoxL — IPC Error", &err);
+            }
 
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![load_config, save_config, drag_window, close_window])
+        .invoke_handler(tauri::generate_handler![
+            load_config,
+            save_config,
+            get_autostart,
+            set_autostart,
+            get_shortcut_status,
+            set_shortcut,
+            remove_shortcut,
+            get_status,
+            get_app_info,
+            get_tinyasr_version,
+            list_model_packs,
+            download_model_pack,
+            delete_model_pack,
+            copy_text,
+            drag_window,
+            close_window
+        ])
         .run(tauri::generate_context!())
-        .expect("Tauri runtime initialization panicking execution failure");
+        .expect("Failed to initialize VoxL runtime");
 }

@@ -1,0 +1,42 @@
+@import "@heroui/styles";
+
+.dark,
+[data-theme="dark"] {
+  --background: #1f2127;
+  --foreground: #f3f4f6;
+  --sidebar-bg: #17181c;
+  --surface: #262830;
+  --surface-foreground: #f3f4f6;
+  --surface-secondary: #2d3039;
+  --surface-secondary-foreground: #f3f4f6;
+  --surface-tertiary: #353844;
+  --surface-tertiary-foreground: #f3f4f6;
+  --overlay: #262830;
+  --overlay-foreground: #f3f4f6;
+  --field-background: #181a1f;
+  --field-foreground: #f3f4f6;
+  --field-placeholder: #8a909e;
+  --field-border: #343844;
+  --border: #32353f;
+  --separator: #32353f;
+  --muted: #9ca3af;
+  --default: #32353f;
+  --default-foreground: #f3f4f6;
+  --accent: #3b82f6;
+  --accent-hover: #2563eb;
+  --accent-foreground: #ffffff;
+  --segment: #181a1f;
+  --segment-foreground: #f3f4f6;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  height: 100vh;
+  width: 100vw;
+  overflow: hidden;
+  background: transparent;
+  touch-action: pan-x pan-y;
+}

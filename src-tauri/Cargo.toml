@@ -1,8 +1,9 @@
 [package]
 name = "voxl"
-version = "0.1.0"
-description = "A Tauri App"
-authors = ["you"]
+version = "0.2.0"
+description = "Lightweight offline-first voice typing assistant for Linux (Wayland & X11)"
+authors = ["devTarik"]
+license = "MIT"
 edition = "2021"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
@@ -21,5 +22,25 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2.0.0", features = ["tray-icon", "image-png"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-reqwest = { version = "0.12", features = ["multipart", "json"] }
-tokio = { version = "1", features = ["full"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "multipart", "json", "stream"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net", "io-util", "sync"] }
+futures-util = "0.3"
+flate2 = "1"
+cpal = "0.18"
+arboard = { version = "3", features = ["wayland-data-control"] }
+evdev = "0.13"
+notify-rust = "4"
+# Vendored v10 source (804 KiB, Apache-2.0) to avoid cloning the 2 GB upstream git history
+# and because crates.io 0.1.0 is still on model format v9.
+# Isolated behind src-tauri/src/tinyasr_adapter.rs. Update via ./scripts/update-tinyasr.sh.
+tinyasr = { path = "vendor/tinyasr" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+webkit2gtk = "2.0"
+gtk = "0.18"
+gdk = "0.18"
+glib = "0.18"
+
+# Optimize tinyasr even in dev builds so `npm run tauri dev` runs near release speed.
+[profile.dev.package.tinyasr]
+opt-level = 3

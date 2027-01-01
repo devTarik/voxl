@@ -2,157 +2,105 @@
 
 [![Tauri](https://img.shields.io/badge/Tauri-v2-FFC131?logo=tauri&logoColor=white)](https://tauri.app/)
 [![React](https://img.shields.io/badge/React-v19-%2361DAFB?logo=react&logoColor=white)](https://react.dev/)
-[![Groq](https://img.shields.io/badge/Groq-Whisper--large--v3-orange?logo=openai&logoColor=white)](https://groq.com/)
-[![OS](https://img.shields.io/badge/OS-Linux-E34F26?logo=linux&logoColor=white)](https://kernel.org/)
+[![tinyasr](https://img.shields.io/badge/Local%20ASR-tinyasr%20(Apache--2.0)-4ade80)](https://github.com/dkaraush/tinyasr)
+[![Groq](https://img.shields.io/badge/Optional-Groq%20Whisper--large--v3-orange?logo=openai&logoColor=white)](https://groq.com/)
+[![OS](https://img.shields.io/badge/OS-Linux%20(Wayland%20%26%20X11)-E34F26?logo=linux&logoColor=white)](https://kernel.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](https://opensource.org/licenses/MIT)
 
-**VoxL** is an ultra-lightweight, lightning-fast voice typing (dictation) assistant for Linux desktop environments (compatible with both **Wayland** and **X11**). It captures speech, sends it to the high-accuracy **Groq Whisper-large-v3 API** for real-time transcription, copies the text to the clipboard, and automatically types it into the active cursor of any application using `ydotool`.
+**VoxL** is a lightweight, offline-first voice typing (dictation) assistant for Linux desktop environments (**Wayland** and **X11**).
 
-> 🔑 **Mandatory Requirement:** 
-> VoxL is powered by the Groq Whisper API. To use this application, **you must have a Groq API Key**, which requires a free registration on the [Groq Portal](https://groq.com/). The application will not function without a valid key.
-
----
-
-## 📥 Pre-built Releases
-
-You can download pre-compiled installation packages (such as `.rpm` for Fedora/RHEL, `.deb` for Ubuntu/Debian, or universal standalone `.AppImage` files) directly from the **Releases** section of this repository.
-
-Simply click on the **Releases** tab in the sidebar of your project, select the latest version tag, and download the compiled archive corresponding to your Linux environment.
+By default, it runs **100% locally** with embedded [`tinyasr`](https://github.com/dkaraush/tinyasr) quantized INT4 Zipformer models (~30–38 MiB per language pack, no API key required). You can also switch to **Groq Whisper API** anytime in Settings.
 
 ---
 
-## 🌟 Features
+## ✨ Features
 
-*   **Global Keyboard Trigger**: Start and stop voice recording instantly using a system-wide hotkey.
-*   **High-Accuracy AI Transcription**: Supports English, Ukrainian, and multiple other languages with stellar accuracy.
-*   **Universal Auto-Typing**: Directly injects the text into any active window or text area (using `ydotool` input emulation).
-*   **Zero Background Overhead**: Consumes CPU and RAM only during active voice transcription.
-*   **Premium Dark UI**: A sleek, minimal controls dashboard built with Tauri and React.
-
-### 🌐 Supported Languages (Auto-Detection Mode)
-
-When set to **Auto** mode, VoxL dynamically detects and transcribes speech in real time. It fully supports:
-
-*   **uk** — Ukrainian (Українська)
-*   **en** — English
-*   **pl** — Polish (Polski)
-*   **de** — German (Deutsch)
-*   **fr** — French (Français)
-*   **it** — Italian (Italiano)
-*   **es** — Spanish (Español)
-*   **ro** — Romanian (Română)
-*   **cs** — Czech (Čeština)
-*   **sk** — Slovak (Slovenčina)
-*   **hu** — Hungarian (Magyar)
-*   **bg** — Bulgarian (Български)
-*   **tr** — Turkish (Türkçe)
-*   **pt** — Portuguese (Português)
-*   **zh** — Chinese (中文)
-*   **ja** — Japanese (日本語)
-*   **ko** — Korean (한국어)
-*   **ar** — Arabic (العربية)
-*   **hi** — Hindi (हिन्दी)
-*   **id** — Indonesian (Bahasa Indonesia)
-*   **nl** — Dutch (Nederlands)
-*   **sv** — Swedish (Svenska)
-*   **no** — Norwegian (Norsk)
-*   **da** — Danish (Dansk)
-*   **fi** — Finnish (Suomi)
-*   **he** — Hebrew (עברית)
-*   **vi** — Vietnamese (Tiếng Việt)
+- **Offline-first local transcription (`tinyasr`)**: embedded directly in the Rust binary (no separate server/API needed).
+- **Downloadable language packs**: browse, search, download, update, and remove language packs directly in Settings (with `silero-vad`, `tinylid` auto-detection, and optional `tinypar` paragraph formatting).
+- **Optional Groq Cloud mode**: toggle between Local (`tinyasr`) and Cloud (`whisper-large-v3` / `whisper-large-v3-turbo`).
+- **Zero external CLI dependencies**:
+  - Audio capture in memory via `cpal` (no `sox`, no `/tmp/*.wav` truncation bug).
+  - Clipboard via `arboard` with Wayland + X11 support (no `wl-clipboard`).
+  - Auto-paste via `/dev/uinput` using `evdev` (no `ydotool` / `ydotoold` daemon). Supports both `Ctrl+V` and `Ctrl+Shift+V` (for terminals).
+- **Zero-polling global trigger**: event-driven Unix domain socket (`$XDG_RUNTIME_DIR/voxl.sock`) controlled via `voxl --toggle`.
+- **Autostart toggle** directly in Settings (`~/.config/autostart/voxl.desktop`).
 
 ---
 
-## 📥 Installation & Quick Start
+## 📥 One-Command Installation
 
-Follow this comprehensive guide to get **VoxL** up and running on your Linux desktop.
-
----
-
-### 1. Install System Dependencies
-
-VoxL requires three standard Linux utility packages to record audio, manage clipboard injection, and emulate virtual keyboard keystrokes:
-*   **`sox`** — Captures raw audio via the `rec` utility.
-*   **`wl-clipboard`** — Manages clipboard injection under Wayland desktop sessions.
-*   **`ydotool`** — Performs virtual typing emulation to write text into the active window.
-
-Run the appropriate command for your Linux distribution:
-
-**🔵 Ubuntu / Debian:**
 ```bash
-sudo apt update && sudo apt install -y sox libsox-fmt-all wl-clipboard ydotool
+curl -fsSL https://raw.githubusercontent.com/devTarik/voxl/main/install.sh | bash
 ```
 
-**🟢 Fedora:**
+What `install.sh` does:
+1. Detects your distro (`apt`, `dnf`, `pacman`) and architecture (`x86_64` / `aarch64`).
+2. Downloads and installs the latest `.deb`, `.rpm`, or `.AppImage` from GitHub Releases.
+3. Configures `/dev/uinput` permissions (`udev` rule + adds your user to the `input` group).
+
+> **Note:** If `install.sh` newly added your user to the `input` group, log out and back in once so virtual paste permissions take effect.
+
+---
+
+## ⌨️ Global Keyboard Shortcut
+
+VoxL exposes instant CLI commands over a user-scoped Unix socket:
+
+| Command | Action |
+|---|---|
+| `voxl --toggle` | Start or stop recording |
+| `voxl --start` | Start recording |
+| `voxl --stop` | Stop recording and transcribe |
+| `voxl --cancel` | Cancel active recording |
+| `voxl --status` | Print `idle`, `recording`, or `transcribing` |
+
+Bind `voxl --toggle` in your desktop environment's shortcut settings (e.g. GNOME **Settings → Keyboard → View and Customize Shortcuts → Custom Shortcuts**).
+
+---
+
+## 🚀 First Run
+
+1. Launch **VoxL** and click the tray icon → **Settings**.
+2. In **Local (tinyasr)** mode (default), download a language pack (for example `en, ru, uk`).
+3. Choose **Auto** (and toggle which languages auto-detection may pick) or select a fixed language.
+4. *(Optional)* Toggle **Launch at login** or switch to **Cloud (Groq API)** and enter your `gsk_...` key.
+5. Click **Save** and press your shortcut anywhere to dictate!
+
+---
+
+## 🔄 Updating `tinyasr`
+
+All `tinyasr` integration is isolated inside [`src-tauri/src/tinyasr_adapter.rs`](src-tauri/src/tinyasr_adapter.rs). The v10 source (~800 KiB, Apache-2.0) is vendored at `src-tauri/vendor/tinyasr` because the upstream git history is ~2 GB and crates.io `0.1.0` still targets model format v9.
+
+To upgrade `tinyasr` to the latest upstream version without touching the rest of the codebase:
+
 ```bash
-sudo dnf install -y sox wl-clipboard ydotool
+./scripts/update-tinyasr.sh
+cd src-tauri && cargo test
 ```
 
-**🔴 Arch Linux:**
-```bash
-sudo pacman -S --needed sox wl-clipboard ydotool
-```
-
----
-
-### 2. Configure `ydotool` for Non-Root Access
-
-`ydotool` simulates typing by writing keystrokes directly to the virtual input kernel device (`/dev/uinput`). By default, Linux restricts access to this device. Follow these simple steps to allow non-root execution:
-
-1. **Add your user account to the standard `input` group:**
-   ```bash
-   sudo usermod -aG input $USER
-   ```
-
----
-
-### 3. Configure the Global Keyboard Shortcut
-
-VoxL listens for changes to a temporary system file located at `/tmp/voice_trigger` to control when voice recording starts and stops.
-
-You need to bind this file trigger to a global system hotkey:
-
-1. Open your system's keyboard configuration settings (e.g., in GNOME: **Settings > Keyboard > View and Customize Shortcuts > Custom Shortcuts**).
-2. Create a new custom shortcut with these parameters:
-   * **Name:** `VoxL Voice Trigger`
-   * **Command:** `touch /tmp/voice_trigger`
-   * **Shortcut Key:** Choose a comfortable global hotkey (e.g., `Pause`, `Scroll Lock`, or `Super + V`).
-3. Save the shortcut.
-
-> ⚠️ **Important:**
-> Pressing your configured hotkey acts as a toggle: press it once to **start recording**, speak your message, and press it again to **stop recording** and inject your text.
-
----
-
-### 4. First-Run Activation & Settings
-
-To complete the setup and start using the app:
-
-1. Launch **VoxL** from your application menu or desktop launcher.
-2. Locate the VoxL tray icon in your system status bar.
-3. Click the icon and select **Settings** (or **Налаштування**).
-4. Enter your personal **Groq API Key** (starts with `gsk_...`).
-   * **How to get a key:** Sign up for an account on the [Groq Portal](https://groq.com/). Once logged in, navigate to the **Groq Console > API Keys** dashboard and click **Create API Key**.
-5. Choose your preferred UI language and speech recognition language.
-6. Click **Save** to apply the configuration.
-
-You're all set! Just press your hotkey anywhere to dictate and auto-type instantly!
+`models.json` automatically resolves the newest model packs compatible with `tinyasr::version()`.
 
 ---
 
 ## 🛠️ Building From Source
 
+System build dependencies on Ubuntu/Debian:
 ```bash
-# 1. Install frontend dependencies
-npm install
+sudo apt install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libasound2-dev pkg-config build-essential
+```
 
-# 2. Build the Tauri desktop app
+Build:
+```bash
+npm install
 npm run tauri build
 ```
-The compiled release files (`.rpm`, `.deb` packages, and standalone `.AppImage` files) will be created inside the `src-tauri/target/release/bundle/` directory.
+
+Automated `.deb`, `.rpm`, and `.AppImage` releases are built on GitHub Actions when pushing a version tag (`v*`).
 
 ---
 
-## 📄 License
+## 📄 Licenses & Attribution
 
-This project is licensed under the **MIT License**. See the [LICENSE](LICENSE) file for more details.
+- **VoxL** is licensed under the [MIT License](LICENSE).
+- Embedded speech recognition powered by [`tinyasr`](https://github.com/dkaraush/tinyasr) (Apache-2.0) and [Silero VAD](https://github.com/snakers4/silero-vad) (MIT).
